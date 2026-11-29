@@ -1616,27 +1616,16 @@ let MPREP = ['январь','февраль','март','апрель','май',
 
 /* v125: трактовки удалены (клиентка переписала тексты), остались только рубрики. API: тексты прогнозов придут с сервера.
    Блок с w:1 («Работа и деньги») открыт в бесплатном демо. */
-let MONTH_TEXT = [
-  {t:'Общий настрой', h:``},
-  {t:'Работа и деньги', w:1, h:``},
+let MONTH_TEXT = [ /* v127: рубрики новых текстов клиентки. Сами тексты лежат в texts/month/, подключаются, когда будет формула аркана месяца */
+  {t:'Энергия месяца', h:``},
+  {t:'Карьера и финансы', w:1, h:``},
   {t:'Отношения', h:``},
+  {t:'Негативный сценарий месяца', h:``},
   {t:'Здоровье', h:``},
-  {t:'Сложный период', h:``},
-  {t:'Как вернуть баланс', h:``},
+  {t:'Компенсаторика — что делать в этом месяце', h:``},
 ];
-/* v121: годовой прогноз.
-   yW «Общий прогноз» (карьера, бизнес, финансы) считается по формуле клиентки и берёт текст из папки texts/,
-      см. arcGeneral() и texts/README.md. Здесь его текстов больше нет.
-   yL «Личный прогноз»: формула arcPersonal() готова, тексты клиентка ещё пришлёт. Ниже пока демо. */
-let YEAR_TEXT = {
-  yL:[
-    {t:'Общий фон', h:``},
-    {t:'Любовь и отношения', h:``},
-    {t:'Эмоциональное состояние', h:``},
-    {t:'Брак, дети и семья', h:``},
-    {t:'Сложный период', h:``},
-    {t:'Что делать', h:``},
-  ]};
+/* v127: годовой прогноз. yW «Общий» считается по arcGeneral(), yL «Личный» по arcPersonal().
+   Тексты лежат файлами в texts/year/<general|personal>/<ru|uk>/<female|male>/NN.md, см. texts/README.md. */
 
 /* ---------- Состояние. API: профили и доступы хранит сервер ---------- */
 const S = { lang:'ru', profiles:[], active:0, draft:null, mode:'self', tab:'m', month:null, ytopic:null, promo:false, promoCode:'', forIdx:0, hist:[], cur:null, onbI:0, wantDemo:false, onbFrom:null, lastPlan:'months' };
@@ -1665,24 +1654,6 @@ function monthRange(p, i){
 }
 /* v111: годовой прогноз на ПРЕДЫДУЩИЙ личный год (день рождения 2026 → день рождения 2027).
    Демо-тексты, чтобы было видно, что периоды разные. API: подставить настоящий текст по формуле. */
-let YEAR_PREV = {
-  yL:[
-    {t:'Общий фон', h:``},
-    {t:'Любовь и отношения', h:``},
-    {t:'Эмоциональное состояние', h:``},
-    {t:'Брак, дети и семья', h:``},
-    {t:'Сложный период', h:``},
-    {t:'Что делать', h:``},
-  ]};
-const YEAR_PREV_UK = {
-  yL:[
-    {t:'Загальний фон', h:``},
-    {t:'Кохання і стосунки', h:``},
-    {t:'Емоційний стан', h:``},
-    {t:'Шлюб, діти й сім’я', h:``},
-    {t:'Складний період', h:``},
-    {t:'Що робити', h:``},
-  ]};
 
 /* v111: личный год начинается в день рождения, поэтому 2027 накрывают два периода:
    ДР 2026 → ДР 2027 и ДР 2027 → ДР 2028. У родившихся 1 января период один. */
@@ -2129,7 +2100,7 @@ const arcPersonal = (p, year) => toArcana(digitSum(p.d) + digitSum(p.m + 1) + di
 
 const TEXTS = {}; /* кэш: путь → {title, blocks}, 'load' или 'err' */
 let TEXT_SHOWN = ''; /* какой файл сейчас показан на экране */
-const textPath = (kind, lang, g, n) => `texts/year/${kind}/${lang === 'uk' ? 'uk' : 'ru'}/${g === 'm' ? 'male' : 'female'}/${pad(n)}.md`;
+const textPath = (kind, lang, g, n) => `texts/${kind === 'month' ? 'month' : 'year/' + kind}/${lang === 'uk' ? 'uk' : 'ru'}/${g === 'm' ? 'male' : 'female'}/${pad(n)}.md`;
 /* Формат файла: «# 5 аркан — Иерофант», затем «## Рубрика» и абзацы через пустую строку, **жирный**. */
 function parseMd(src){
   const inl = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
@@ -2150,14 +2121,18 @@ function getText(path){
   fetch(path, {cache: 'no-cache'})
     .then(r => r.ok ? r.text() : Promise.reject(r.status))
     .then(t => { TEXTS[path] = parseMd(t); }, () => { TEXTS[path] = 'err'; })
-    .then(() => { if (S.cur === 'main' && S.tab === 'y' && S.ytopic === 'yW' && TEXT_SHOWN === path) rerender(); }); /* перерисовываем, только если этот текст сейчас на экране: иначе фоновая загрузка второго периода свернула бы открытые карточки */
+    .then(() => { if (S.cur === 'main' && TEXT_SHOWN === path) rerender(); }); /* перерисовываем, только если этот текст сейчас на экране: иначе фоновая загрузка второго периода свернула бы открытые карточки */
   return null;
 }
 function retryText(path){ delete TEXTS[path]; hap('select'); rerender(); }
-function genBody(p, P, per){
-  const g = p.gender === 'm' ? 'm' : 'f';
-  P.forEach(x => getText(textPath('general', S.lang, g, arcGeneral(p, x.s.getFullYear())))); /* оба периода заранее, чтобы стрелки листали без ожидания */
-  const n = arcGeneral(p, per.s.getFullYear()), path = textPath('general', S.lang, g, n);
+/* v127: общий (arcGeneral) и личный (arcPersonal) годовой прогноз берутся из texts/year/<general|personal>/ */
+function genBody(p, P, per, kind = 'general'){
+  const g = p.gender === 'm' ? 'm' : 'f', arc = kind === 'personal' ? arcPersonal : arcGeneral;
+  P.forEach(x => getText(textPath(kind, S.lang, g, arc(p, x.s.getFullYear())))); /* оба периода заранее, чтобы стрелки листали без ожидания */
+  const n = arc(p, per.s.getFullYear()), path = textPath(kind, S.lang, g, n);
+  return textBody(path);
+}
+function textBody(path){
   TEXT_SHOWN = path; const T = getText(path);
   if (TEXTS[path] === 'err') return `<div class="yerr"><p>Не удалось загрузить текст</p><button class="btn ghost" onclick="retryText('${path}')">Повторить</button></div>`;
   if (!T) return `<div class="yload" aria-busy="true"><i></i><i></i><i></i></div>`;
@@ -2165,7 +2140,7 @@ function genBody(p, P, per){
 }
 
 function yearView(p, top){
-  const P = yPeriods(p), per = P[(yPer(p), S.yper)], TXT = per.prev ? YEAR_PREV : YEAR_TEXT;
+  const P = yPeriods(p), per = P[(yPer(p), S.yper)];
   const k = S.ytopic;
   const body = !k
     ? `<div class="yq">Что хочешь прочитать?</div>
@@ -2173,7 +2148,7 @@ function yearView(p, top){
          <button class="yc w" onclick="setTopic('yW')"><span><span class="n">Общий прогноз</span><span class="d">Карьера, бизнес и финансы</span></span></button>
          <button class="yc l" onclick="setTopic('yL')"><span><span class="n">Личный прогноз</span><span class="d">Любовь, отношения, эмоции, брак, дети, семья</span></span></button>
        </div>`
-    : `<div class="yseg">${['yW','yL'].map(x => `<button class="${x === k ? 'on' : ''}" onclick="setTopic('${x}')">${x === 'yW' ? 'Общий' : 'Личный'}</button>`).join('')}</div><div class="msheet">${k === 'yW' ? genBody(p, P, per) : TXT[k].map(foldBlock).join('')}</div>`;
+    : `<div class="yseg">${['yW','yL'].map(x => `<button class="${x === k ? 'on' : ''}" onclick="setTopic('${x}')">${x === 'yW' ? 'Общий' : 'Личный'}</button>`).join('')}</div><div class="msheet">${genBody(p, P, per, k === 'yL' ? 'personal' : 'general')}</div>`;
   return `
   <div class="night">${top}
     ${yHead(p, P, per)}
@@ -2764,27 +2739,18 @@ function restart(){ closeSheet(true); S.mode = 'self'; S.profiles = []; S.promo 
    Месяцы и тексты прогнозов переключаются целиком в applyLang().
    API: тексты прогнозов на украинском программист берёт с сервера так же, как русские.
    ============================================================ */
-const MONTHS_RU = MONTHS.slice(), MGEN_RU = MGEN.slice(), MPREP_RU = MPREP.slice(), MONTH_TEXT_RU = MONTH_TEXT, YEAR_TEXT_RU = YEAR_TEXT, YEAR_PREV_RU = YEAR_PREV;
+const MONTHS_RU = MONTHS.slice(), MGEN_RU = MGEN.slice(), MPREP_RU = MPREP.slice(), MONTH_TEXT_RU = MONTH_TEXT;
 const MONTHS_UK = ['Січень','Лютий','Березень','Квітень','Травень','Червень','Липень','Серпень','Вересень','Жовтень','Листопад','Грудень'];
 const MGEN_UK = ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'];
 const MPREP_UK = MONTHS_UK.map(m => m.toLowerCase());
 const MONTH_TEXT_UK = [
-  {t:'Загальний настрій', h:``},
-  {t:'Робота і гроші', w:1, h:``},
+  {t:'Енергія місяця', h:``},
+  {t:'Кар’єра та фінанси', w:1, h:``},
   {t:'Стосунки', h:``},
+  {t:'Негативний сценарій місяця', h:``},
   {t:'Здоров’я', h:``},
-  {t:'Складний період', h:``},
-  {t:'Як повернути баланс', h:``},
+  {t:'Компенсаторика — що робити цього місяця', h:``},
 ];
-const YEAR_TEXT_UK = {
-  yL:[
-    {t:'Загальний фон', h:``},
-    {t:'Кохання і стосунки', h:``},
-    {t:'Емоційний стан', h:``},
-    {t:'Шлюб, діти й сім’я', h:``},
-    {t:'Складний період', h:``},
-    {t:'Що робити', h:``},
-  ]};
 
 const UK = {
   'каждого месяца?':'кожного місяця?', 'Работа и финансы':'Робота та фінанси',
@@ -2891,7 +2857,7 @@ const MS = () => MSHORT[S.lang === 'uk' ? 'uk' : 'ru'];
 function applyLang(){
   const uk = S.lang === 'uk';
   MONTHS = uk ? MONTHS_UK : MONTHS_RU; MGEN = uk ? MGEN_UK : MGEN_RU; MPREP = uk ? MPREP_UK : MPREP_RU;
-  MONTH_TEXT = uk ? MONTH_TEXT_UK : MONTH_TEXT_RU; YEAR_TEXT = uk ? YEAR_TEXT_UK : YEAR_TEXT_RU; YEAR_PREV = uk ? YEAR_PREV_UK : YEAR_PREV_RU;
+  MONTH_TEXT = uk ? MONTH_TEXT_UK : MONTH_TEXT_RU;
   document.documentElement.lang = uk ? 'uk' : 'ru';
 }
 
