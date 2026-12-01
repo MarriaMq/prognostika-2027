@@ -1616,7 +1616,7 @@ let MPREP = ['январь','февраль','март','апрель','май',
 
 /* v125: трактовки удалены (клиентка переписала тексты), остались только рубрики. API: тексты прогнозов придут с сервера.
    Блок с w:1 («Работа и деньги») открыт в бесплатном демо. */
-let MONTH_TEXT = [ /* v127: рубрики новых текстов клиентки. Сами тексты лежат в texts/month/, подключаются, когда будет формула аркана месяца */
+let MONTH_TEXT = [ /* рубрики месяца: какая открыта в демо (w:1). Сами тексты v129 грузятся из texts/month/ по arcMonth() */
   {t:'Энергия месяца', h:``},
   {t:'Карьера и финансы', w:1, h:``},
   {t:'Отношения', h:``},
@@ -2033,8 +2033,7 @@ main: () => {
   const i = S.month, [s, e] = monthRange(p, i), full = p.access !== 'none', vis = canSee(p, i);
   const shut = b => `<div class="sec lock"><h3>${I.lock}${b.t}</h3><p>Откроется после оплаты</p></div>`;
   let body;
-  if (full) body = MONTH_TEXT.map(foldBlock).join('');
-  else if (vis) body = MONTH_TEXT.map(b => b.w ? foldBlock(b) : shut(b)).join('');
+  if (full || vis) body = monthBody(p, i, full, shut); /* v129: текст месяца из texts/month/ по arcMonth() */
   else body = `<div class="closed"><div class="t">Этот месяц откроется после оплаты</div><p class="d">${p.self ? 'Выбери формат доступа, и прогноз откроется сразу.' : `Прогноз для ${esc(p.name)} откроется после оплаты.`}</p></div>`;
   /* v62: крупное название месяца и весь текст месяца на одном светлом листе */
   body = `<div class="mhero"><h2>${MONTHS[i]}</h2><p>${p.self ? 'Твой прогноз' : 'Прогноз'} действует с ${fmt(s)} по ${fmt(e)}</p></div><div class="msheet">${body}</div>`;
@@ -2094,6 +2093,10 @@ const toArcana = n => { while (n > 22) n -= 22; return n; };
 const arcGeneral = (p, year) => toArcana(p.d + (p.m + 1) + digitSum(year));
 /* Личный: сумма всех цифр даты рождения + сумма цифр года. 28.10.1998 на 2027: 38 + 11 = 49 → 5 (тексты ещё ждём) */
 const arcPersonal = (p, year) => toArcana(digitSum(p.d) + digitSum(p.m + 1) + digitSum(p.y) + digitSum(year));
+/* v129: месяц (формула клиентки): аркан дня рождения + номер месяца + аркан года.
+   Аркан дня: число рождения, если больше 22, минус 22 (25 → 3). Аркан года: сумма цифр (2027 → 11).
+   Пример клиентки: 20.05.1995, сентябрь 2027: 20 + 9 + 11 = 40 → 18. i — номер месяца 0..11. */
+const arcMonth = (p, i, year = 2027) => toArcana(toArcana(p.d) + (i + 1) + toArcana(digitSum(year)));
 
 const TEXTS = {}; /* кэш: путь → {title, blocks}, 'load' или 'err' */
 let TEXT_SHOWN = ''; /* какой файл сейчас показан на экране */
@@ -2129,11 +2132,17 @@ function genBody(p, P, per, kind = 'general'){
   const n = arc(p, per.s.getFullYear()), path = textPath(kind, S.lang, g, n);
   return textBody(path);
 }
-function textBody(path){
+function textBody(path, block = foldBlock){
   TEXT_SHOWN = path; const T = getText(path);
   if (TEXTS[path] === 'err') return `<div class="yerr"><p>Не удалось загрузить текст</p><button class="btn ghost" onclick="retryText('${path}')">Повторить</button></div>`;
   if (!T) return `<div class="yload" aria-busy="true"><i></i><i></i><i></i></div>`;
-  return T.blocks.map(foldBlock).join(''); /* номер аркана людям не показываем, только текст */
+  return T.blocks.map(block).join(''); /* номер аркана людям не показываем, только текст */
+}
+/* v129: месяц. Без оплаты в демо открыта только рубрика с w:1 в MONTH_TEXT («Карьера и финансы»), остальные под замком. */
+function monthBody(p, i, full, shut){
+  const g = p.gender === 'm' ? 'm' : 'f';
+  if (i < 11) getText(textPath('month', S.lang, g, arcMonth(p, i + 1))); /* следующий месяц заранее */
+  return textBody(textPath('month', S.lang, g, arcMonth(p, i)), (b, k) => full || (MONTH_TEXT[k] && MONTH_TEXT[k].w) ? foldBlock(b) : shut(b));
 }
 
 function yearView(p, top){
