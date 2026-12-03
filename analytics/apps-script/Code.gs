@@ -84,7 +84,7 @@ function doPost(e) {
     const body = JSON.parse(e.postData.contents || '{}');
     const secret = PropertiesService.getScriptProperties().getProperty('SECRET');
     if (!secret || body.secret !== secret) return json({ok: false, error: 'forbidden'});
-    const evs = (Array.isArray(body.events) ? body.events : []).slice(0, 1000).filter(validEvent);
+    const evs = skipRepeats((Array.isArray(body.events) ? body.events : []).slice(0, 1000).filter(validEvent));
     if (!evs.length) return json({ok: true, n: 0});
     const ss = SpreadsheetApp.getActive();
     if (!body.demo) clearDemoOnce(ss);
@@ -99,6 +99,29 @@ function doPost(e) {
 }
 function doGet() { return json({ok: true, service: 'prognostika-analytics'}); }
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+/* Защита от повторов (03.12.2026: в пик запуска сервер присылал одну пачку до 195 раз).
+   Одинаковое событие (тот же человек, событие, время до мс и параметры) пишется один раз:
+   ключи помним 6 часов. Оплата с тем же order_id у того же человека пишется один раз навсегда
+   (order_id у сервера повторялись после тестов, поэтому ключ = TG ID + order_id). */
+function evKey(x) {
+  const raw = [x.tg_id, x.ev, x.ts, JSON.stringify(x.props || {})].join('|');
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, raw, Utilities.Charset.UTF_8));
+}
+function skipRepeats(evs) {
+  const cache = CacheService.getScriptCache(), pr = PropertiesService.getScriptProperties();
+  const keys = evs.map(evKey), seen = keys.length ? cache.getAll(keys) : {}, batch = {}, out = [], put = {};
+  evs.forEach((x, i) => {
+    const k = keys[i];
+    if (seen[k] || batch[k]) return;
+    const oid = x.ev === 'payment_success' && x.props && x.props.order_id ? 'PAID_' + x.tg_id + '_' + String(x.props.order_id).slice(0, 60) : '';
+    if (oid && pr.getProperty(oid)) return;
+    if (oid) pr.setProperty(oid, '1');
+    batch[k] = 1; put[k] = '1'; out.push(x);
+  });
+  if (Object.keys(put).length) cache.putAll(put, 21600);
+  return out;
+}
 
 /* Событие от сервера: {ts, tg_id, username, first_name, ev, props, source} */
 function validEvent(x) {
@@ -258,16 +281,53 @@ function clearDemo(ss) {
     if (keep.length) sh.getRange(2, 1, keep.length, n).setValues(keep);
   });
 }
+/* Удалить с листа «События» строки-дубли (полностью одинаковые), потом пересобрать «Пользователи».
+   Меню «Прогностика» → «Удалить дубли событий». Пока идёт чистка, новые события ждут в очереди. */
+function removeDuplicates() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(SH_EV), last = sh.getLastRow();
+    if (last < 2) return;
+    const n = EV_COLS.length, rows = sh.getRange(2, 1, last - 1, n).getValues(), seen = {}, keep = [], paid = {};
+    rows.forEach(r => {
+      const k = JSON.stringify(r.map(v => v instanceof Date ? v.getTime() : v));
+      if (seen[k]) return;
+      seen[k] = 1;
+      /* одна оплата (TG ID + order_id) = одна строка, даже если monoPay прислал её повторно в другое время */
+      if (r[3] === 'payment_success' && r[12]) {
+        let o = ''; try { o = JSON.parse(r[12]).order_id || ''; } catch (e) {}
+        if (o) { const pk = 'PAID_' + r[1] + '_' + String(o).slice(0, 60); if (paid[pk]) return; paid[pk] = '1'; }
+      }
+      keep.push(r);
+    });
+    if (Object.keys(paid).length) PropertiesService.getScriptProperties().setProperties(paid);
+    sh.getRange(2, 1, last - 1, n).clearContent();
+    if (keep.length) sh.getRange(2, 1, keep.length, n).setValues(keep);
+    rebuildUsersNoLock(ss);
+    Logger.log('Было строк: ' + rows.length + ', осталось: ' + keep.length);
+  } finally {
+    lock.releaseLock();
+  }
+}
 /* Пересобрать «Пользователи» с нуля по всем событиям (если что-то правили руками) */
 function rebuildUsers() {
-  const ss = SpreadsheetApp.getActive(), ev = ss.getSheetByName(SH_EV), us = ss.getSheetByName(SH_US);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { rebuildUsersNoLock(SpreadsheetApp.getActive()); } finally { lock.releaseLock(); }
+}
+function rebuildUsersNoLock(ss) {
+  const ev = ss.getSheetByName(SH_EV), us = ss.getSheetByName(SH_US);
   const last = ev.getLastRow();
+  /* имя из Telegram в «События» не пишется, поэтому берём его из старой строки человека */
+  const names = {};
+  if (us.getLastRow() > 1) us.getRange(2, 1, us.getLastRow() - 1, US_COLS.length).getValues().forEach(r => { if (r[U['Имя в Telegram']]) names[String(r[U['TG ID']])] = r[U['Имя в Telegram']]; });
   if (us.getLastRow() > 1) us.getRange(2, 1, us.getLastRow() - 1, US_COLS.length).clearContent();
   if (last < 2) return;
   const evs = ev.getRange(2, 1, last - 1, EV_COLS.length).getValues().map(rowToEvent);
   const byId = {}, order = [];
   evs.sort((a, b) => a.ts - b.ts).forEach(x => { if (!byId[x.tg_id]) { byId[x.tg_id] = emptyUser(x.tg_id); order.push(x.tg_id); } byId[x.tg_id] = applyEvent(byId[x.tg_id], x); });
-  const rows = order.map(id => { const r = byId[id]; r[U['Статус']] = statusOf(r); return r; });
+  const rows = order.map(id => { const r = byId[id]; if (names[id]) r[U['Имя в Telegram']] = names[id]; r[U['Статус']] = statusOf(r); return r; });
   us.getRange(2, 1, rows.length, US_COLS.length).setValues(rows);
 }
 /* Обратное преобразование строки «Событий» в событие (для пересборки) */
@@ -292,9 +352,10 @@ function testPost() {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Прогностика')
     .addItem('Пересобрать «Пользователи»', 'rebuildUsers')
+    .addItem('Удалить дубли событий', 'removeDuplicates')
     .addItem('Удалить демо-данные', 'clearDemo')
     .addToUi();
 }
 
 /* для проверки в Node (в Apps Script не используется) */
-if (typeof module !== 'undefined') module.exports = {applyEvent, statusOf, emptyUser, eventRow, mergeTariff, US_COLS, EV_COLS, U, LABEL, STATUS, TARIFF};
+if (typeof module !== 'undefined') module.exports = {applyEvent, rowToEvent, statusOf, emptyUser, eventRow, mergeTariff, US_COLS, EV_COLS, U, LABEL, STATUS, TARIFF};
