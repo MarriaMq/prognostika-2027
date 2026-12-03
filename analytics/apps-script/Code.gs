@@ -271,6 +271,12 @@ function clearDemoOnce(ss) {
   clearDemo(ss);
   pr.setProperty('DEMO_CLEARED', '1');
 }
+/* Из меню: удалить демо и тестовые строки, пока новые события ждут в очереди */
+function clearDemoSafe() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { clearDemo(SpreadsheetApp.getActive()); } finally { lock.releaseLock(); }
+}
 function clearDemo(ss) {
   ss = ss || SpreadsheetApp.getActive();
   [[SH_EV, EV_COLS.length], [SH_US, US_COLS.length]].forEach(([name, n]) => {
@@ -353,7 +359,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Прогностика')
     .addItem('Пересобрать «Пользователи»', 'rebuildUsers')
     .addItem('Удалить дубли событий', 'removeDuplicates')
-    .addItem('Удалить демо-данные', 'clearDemo')
+    .addItem('Удалить демо-данные', 'clearDemoSafe')
     .addToUi();
 }
 
